@@ -86,6 +86,8 @@ pub struct Account {
     pub stickers: Vec<PathBuf>,
     pub stickers_received: Vec<PathBuf>,
     pub stickers_saved: Vec<PathBuf>,
+    /// The picker's stickers that have a sound, sent with it.
+    pub sticker_sounds: std::collections::HashSet<PathBuf>,
     pub sticker_packs: Vec<StickerPack>,
     pub stickers_pending: bool,
     pub sticker_import_pending: bool,
@@ -220,6 +222,7 @@ impl Account {
             stickers: Vec::new(),
             stickers_received: Vec::new(),
             stickers_saved: Vec::new(),
+            sticker_sounds: std::collections::HashSet::new(),
             sticker_packs: Vec::new(),
             stickers_pending: false,
             sticker_import_pending: false,

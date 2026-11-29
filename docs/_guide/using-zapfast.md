@@ -522,6 +522,12 @@ back. Clips over 64 MiB are not downloaded.
 An audio sticker has a speaker in its corner. Click it to download the
 sticker's sound to the local cache and play it; click again to stop it.
 
+A sticker in the picker that came to you as an audio sticker has a small
+speaker in its corner too, and sending it sends its sound with it. Your
+phone's list of recent and favorite stickers does not include their sounds,
+so only stickers received with a sound on this computer have one; any other
+sticker is sent as a picture.
+
 ## Polls
 
 Choose **Create poll** from the plus menu beside the message field to ask a

@@ -1101,6 +1101,12 @@ fn sticker_sample(app: &mut App, shelf: crate::model::StickerShelf, search: &str
     app.stickers = set("🤣🐸🚀🙅🥱🐶🦉🎉🔥");
     app.stickers_saved = set("❤😍🤣🐱");
     app.stickers_received = set("🐶🌮🎈🦄");
+    // A recent sticker and a received one came as audio stickers.
+    app.sticker_sounds = [app.stickers.get(1), app.stickers_received.get(1)]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
     let ducks = set("🦆🐤🐣🐥🦢🪿");
     let local = set("☕🌅🌻");
     app.sticker_packs = vec![

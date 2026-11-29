@@ -1343,6 +1343,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         locale,
         animate: app.window_focused,
         local: &local,
+        sounds: &app.sticker_sounds,
     };
     let mut choices = StickerChoices::default();
     let mut delete_pack = None;
@@ -1704,6 +1705,8 @@ struct GridContext<'a> {
     animate: bool,
     /// Local packs a sticker can be filed into.
     local: &'a [StickerPack],
+    /// The stickers that have a sound, marked with a speaker.
+    sounds: &'a std::collections::HashSet<PathBuf>,
 }
 
 /// Sticker tiles. Click sends; right-click saves, removes, or files the tile
@@ -1740,6 +1743,16 @@ fn sticker_grid(
                         .data_mut(|data| data.insert_temp(first_tile_id(), rect));
                 }
                 paint_tile(ui, palette, path, rect, response.hovered(), animate);
+                if grid.sounds.contains(path) {
+                    paint_sound_mark(ui, rect);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            gettext(grid.locale, "Sticker with sound"),
+                        )
+                    });
+                }
                 egui::Popup::context_menu(&response)
                     .width(menu_width)
                     .frame(widgets::menu_frame(palette))
@@ -1786,6 +1799,19 @@ fn sticker_grid(
             }
         });
     }
+}
+
+/// The speaker in the top left corner of a sticker that has a sound, as on
+/// an audio sticker's bubble but smaller, and only a mark: the tile's click
+/// sends the sticker.
+fn paint_sound_mark(ui: &egui::Ui, tile: Rect) {
+    if !ui.is_rect_visible(tile) {
+        return;
+    }
+    let mark = Rect::from_min_size(tile.min + vec2(4.0, 4.0), Vec2::splat(20.0));
+    ui.painter()
+        .circle_filled(mark.center(), 10.0, egui::Color32::from_black_alpha(140));
+    theme::paint_icon(ui, Icon::Volume2, mark, 11.0, egui::Color32::WHITE);
 }
 
 /// Draws one sticker tile. Only visible animated stickers decode, and they

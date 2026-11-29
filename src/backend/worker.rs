@@ -11994,13 +11994,33 @@ impl Worker {
         let commands = self.commands.clone();
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
+        // A sticker received here as an audio sticker goes with its sound.
+        let sound = self.sound_source(&path);
         tokio::spawn(async move {
             let outcome = async {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
                 let prepared = prepare_sticker(&client, bytes).await?;
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+                match sound {
+                    Some(sound) => {
+                        stickers::send_with_sound(&client, &chat, &me, &dir, prepared, sound, quote)
+                            .await
+                    }
+                    None => {
+                        quoted_outbound(
+                            &client,
+                            &chat,
+                            &me,
+                            &dir,
+                            prepared,
+                            None,
+                            Vec::new(),
+                            quote,
+                        )
+                        .await
+                    }
+                }
             }
             .await;
             match outcome {

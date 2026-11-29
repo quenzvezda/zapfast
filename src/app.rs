@@ -4369,7 +4369,9 @@ impl App {
                 recent,
                 received,
                 emojis,
+                sounds,
             } => {
+                self.sticker_sounds = sounds;
                 self.stickers_saved = favorites;
                 self.sticker_packs = packs;
                 self.stickers = recent;
@@ -16170,6 +16172,7 @@ mod tests {
             recent: Vec::new(),
             received: Vec::new(),
             emojis: std::collections::HashMap::new(),
+            sounds: std::collections::HashSet::new(),
         }
     }
 
