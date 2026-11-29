@@ -62,6 +62,13 @@ pub struct ArchivedSticker {
     pub raw: Option<Vec<u8>>,
 }
 
+/// An audio sticker on record: where it is, and its raw message.
+pub struct SoundSticker {
+    pub chat: String,
+    pub id: String,
+    pub raw: Vec<u8>,
+}
+
 pub struct Archive {
     connection: Connection,
 }
@@ -1960,6 +1967,31 @@ impl Archive {
             .flatten()
             .filter(|sticker| sticker.path.exists())
             .collect())
+    }
+
+    /// Returns the audio stickers on record, newest first, with the raw
+    /// message that holds their sound's download keys. Locked chats are left
+    /// out, as on the Received shelf, so a sticker's speaker cannot hint at
+    /// who is behind the lock.
+    pub fn sound_stickers(&self, limit: usize) -> Result<Vec<SoundSticker>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id, raw FROM messages
+             WHERE json_extract(content, '$.kind') = 'sticker'
+               AND json_extract(content, '$.audio') IS NOT NULL
+               AND raw IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM chats WHERE chats.id = messages.chat AND chats.locked)
+             ORDER BY timestamp DESC
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit as i64], |row| {
+            Ok(SoundSticker {
+                chat: row.get(0)?,
+                id: row.get(1)?,
+                raw: row.get(2)?,
+            })
+        })?;
+        rows.collect()
     }
 
     /// Returns undownloaded stickers we sent, newest first, for Recent.
@@ -6366,6 +6398,50 @@ mod sticker_tests {
             .map(|sticker| sticker.path.display().to_string())
             .collect();
         assert_eq!(listed, vec![received]);
+    }
+
+    #[test]
+    fn audio_stickers_are_listed_with_their_raw_message_outside_locked_chats() {
+        let archive = Archive::in_memory().expect("opens");
+        let sounded = |chat: &str, id: &str, at: i64| {
+            let mut message = sticker(chat, id, at, None);
+            if let Content::Sticker { audio, .. } = &mut message.content {
+                *audio = Some(Default::default());
+            }
+            message
+        };
+        for chat in ["a@s.whatsapp.net", "b@s.whatsapp.net"] {
+            archive.ensure_chat(chat, "A").expect("chat");
+        }
+        for (message, raw) in [
+            (sounded("a@s.whatsapp.net", "old", 10), Some(&b"old"[..])),
+            (sounded("a@s.whatsapp.net", "new", 20), Some(&b"new"[..])),
+            (sounded("a@s.whatsapp.net", "keyless", 30), None),
+            (
+                sticker("a@s.whatsapp.net", "plain", 40, None),
+                Some(&b"plain"[..]),
+            ),
+            (
+                sounded("b@s.whatsapp.net", "hidden", 50),
+                Some(&b"hidden"[..]),
+            ),
+        ] {
+            archive.insert_message(&message, raw).expect("inserted");
+        }
+        archive.set_locked("b@s.whatsapp.net", true).expect("locks");
+        let listed: Vec<_> = archive
+            .sound_stickers(10)
+            .expect("lists")
+            .into_iter()
+            .map(|sticker| (sticker.id, sticker.raw))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("new".to_owned(), b"new".to_vec()),
+                ("old".to_owned(), b"old".to_vec())
+            ]
+        );
     }
 
     #[test]

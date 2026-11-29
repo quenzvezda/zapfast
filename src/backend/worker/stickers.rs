@@ -299,6 +299,36 @@ async fn push_favorite(client: &Client, push: FavoritePush) -> Result<Vec<u8>, S
     Ok(encoded)
 }
 
+/// How many audio stickers, newest first, the picker looks through for
+/// sounds.
+const SOUND_STICKERS: usize = 500;
+
+/// The audio stickers on record by their picture's hash, the newest one for
+/// a picture that came several times. A message whose sound or hash cannot
+/// be read is left out.
+fn sound_sources(rows: Vec<crate::archive::SoundSticker>) -> HashMap<String, (ChatId, String)> {
+    let mut sources = HashMap::new();
+    for row in rows {
+        let Ok(message) = wa::Message::decode_from_slice(&row.raw) else {
+            continue;
+        };
+        let base = message.get_base_message();
+        if sticker_audio_of(base).is_none() {
+            continue;
+        }
+        let Some(hash) = sticker_of(base).and_then(|sticker| {
+            sticker_hash(
+                sticker.file_sha256.as_deref(),
+                sticker.file_enc_sha256.as_deref(),
+            )
+        }) else {
+            continue;
+        };
+        sources.entry(hash).or_insert((row.chat, row.id));
+    }
+    sources
+}
+
 /// A chat sticker's content hash, so copies from different messages count
 /// once, or its path when the message carries no hash.
 fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
@@ -307,8 +337,8 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .as_deref()
         .and_then(|raw| wa::Message::decode_from_slice(raw).ok())
         .and_then(|message| {
-            let base = message.get_base_message();
-            let sticker = base.sticker_message.as_option()?;
+            // Lottie and audio stickers keep theirs inside a wrapper.
+            let sticker = sticker_of(message.get_base_message())?;
             sticker_hash(
                 sticker.file_sha256.as_deref(),
                 sticker.file_enc_sha256.as_deref(),
@@ -390,6 +420,7 @@ impl Worker {
             .cloned()
             .collect();
         let emojis = self.sticker_emojis(&listed);
+        self.match_sticker_sounds(&listed);
         self.emit(Event::Stickers {
             favorites,
             packs,
@@ -409,13 +440,25 @@ impl Worker {
             };
             let stamp = (metadata.len(), metadata.modified().ok());
             let emojis = match self.emoji_cache.get(path) {
-                Some((seen, emojis)) if *seen == stamp => emojis.clone(),
+                Some(read) if read.stamp == stamp => read.emojis.clone(),
                 _ => {
-                    let emojis = std::fs::read(path)
-                        .map(|bytes| crate::sticker_meta::emojis(&bytes))
-                        .unwrap_or_default();
-                    self.emoji_cache
-                        .insert(path.clone(), (stamp, emojis.clone()));
+                    // One read gives the tags and the hash that finds the
+                    // sticker's sound.
+                    let (emojis, hash) = match std::fs::read(path) {
+                        Ok(bytes) => (
+                            crate::sticker_meta::emojis(&bytes),
+                            Some(super::super::sticker_store::content_hash(&bytes)),
+                        ),
+                        Err(_) => (Vec::new(), None),
+                    };
+                    self.emoji_cache.insert(
+                        path.clone(),
+                        StickerRead {
+                            stamp,
+                            emojis: emojis.clone(),
+                            hash,
+                        },
+                    );
                     emojis
                 }
             };
@@ -424,6 +467,38 @@ impl Worker {
             }
         }
         found
+    }
+
+    /// Finds which of the `listed` stickers have a sound: those whose picture
+    /// is an audio sticker's received on this device. The phone's own lists
+    /// carry no sound, so a sticker never received here with one has none.
+    /// Reads the hashes `sticker_emojis` left in its cache.
+    fn match_sticker_sounds(&mut self, listed: &[PathBuf]) {
+        let sources = match self.archive.sound_stickers(SOUND_STICKERS) {
+            Ok(rows) => sound_sources(rows),
+            Err(error) => {
+                log::warn!("could not list audio stickers: {error}");
+                HashMap::new()
+            }
+        };
+        self.sticker_sounds = listed
+            .iter()
+            .filter_map(|path| {
+                let hash = self.emoji_cache.get(path)?.hash.as_deref()?;
+                Some((path.clone(), sources.get(hash)?.clone()))
+            })
+            .collect();
+        // Counts only: whether the phone's stickers match the ones received.
+        let report = (sources.len(), self.sticker_sounds.len(), listed.len());
+        if report != self.sound_report {
+            self.sound_report = report;
+            log::info!(
+                "sticker sounds: {} audio stickers on record, {} of {} picker stickers have one",
+                report.0,
+                report.1,
+                report.2
+            );
+        }
     }
 
     /// Takes a sticker out of Recent here and on the phone.
@@ -1701,6 +1776,129 @@ mod tests {
             .insert_message(&message, Some(&raw))
             .expect("inserted");
         path
+    }
+
+    /// Files an audio sticker received in `chat`, its picture `bytes` saved
+    /// as `{id}.webp`, its raw message the wrapper WhatsApp sends.
+    fn receive_audio_sticker(
+        worker: &Worker,
+        root: &Path,
+        chat: &str,
+        id: &str,
+        at: i64,
+        bytes: &[u8],
+    ) -> PathBuf {
+        use crate::model::{Content, Media, MediaState};
+        use sha2::{Digest, Sha256};
+        let path = root.join(format!("{id}.webp"));
+        std::fs::write(&path, bytes).expect("writes");
+        let mut message = crate::archive::tests::message(chat, id, at, false);
+        message.content = Content::Sticker {
+            media: Media {
+                mime: "image/webp".into(),
+                size: bytes.len() as u64,
+                width: Some(512),
+                height: Some(512),
+                album: None,
+                path: Some(path.clone()),
+                state: MediaState::Idle,
+            },
+            animated: true,
+            audio: Some(Default::default()),
+        };
+        let raw = {
+            let mut audio = wa::message::AudioMessage::default();
+            audio.mimetype = Some("audio/ogg; codecs=opus".to_owned());
+            let mut sticker = wa::message::StickerMessage::default();
+            sticker.file_sha256 = Some(Sha256::digest(bytes).to_vec());
+            sticker.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+                audio,
+            )));
+            let mut nested = wa::Message::default();
+            nested.sticker_message = MessageField::some(sticker);
+            let mut wrapper = wa::message::FutureProofMessage::default();
+            wrapper.message = MessageField::some(nested);
+            let mut proto = wa::Message::default();
+            proto.audio_sticker_message = MessageField::some(wrapper);
+            proto
+        }
+        .encode_to_vec();
+        worker
+            .archive
+            .insert_message(&message, Some(&raw))
+            .expect("inserted");
+        path
+    }
+
+    /// The phone's recent stickers carry no sound, so one has a sound when
+    /// its picture is an audio sticker's received here: that message's sound
+    /// goes with it. A plain sticker has none.
+    #[test]
+    fn a_picker_sticker_has_the_sound_of_the_audio_sticker_it_shows() {
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let duck = sticker_bytes("quacking duck");
+        receive_audio_sticker(&worker, root.path(), chat, "duck", 10, &duck);
+        let goose = receive_sticker(
+            &worker,
+            root.path(),
+            chat,
+            "goose",
+            20,
+            &sticker_bytes("silent goose"),
+        );
+        // The same duck in the phone's recent list, under a file of its own.
+        let hash = crate::backend::sticker_store::content_hash(&duck);
+        let cache = worker.dirs.sticker_cache_dir();
+        std::fs::create_dir_all(&cache).expect("cache");
+        let recent = cache.join("recent-duck.webp");
+        std::fs::write(&recent, &duck).expect("writes");
+        worker
+            .archive
+            .upsert_phone_sticker(&hash, b"meta", 100, 1.0)
+            .expect("stores");
+        worker
+            .archive
+            .set_sticker_path(&hash, &recent)
+            .expect("stores");
+
+        worker.emit_stickers();
+
+        assert_eq!(
+            worker.sticker_sounds.get(&recent),
+            Some(&(chat.to_owned(), "duck".to_owned()))
+        );
+        assert!(!worker.sticker_sounds.contains_key(&goose));
+    }
+
+    /// An audio sticker counts by its picture, inside its wrapper: the duck
+    /// already in Recent is not listed again under Received.
+    #[test]
+    fn a_received_audio_sticker_counts_once_by_its_picture() {
+        let (mut worker, root, events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let duck = sticker_bytes("quacking duck");
+        let received = receive_audio_sticker(&worker, root.path(), chat, "duck", 10, &duck);
+        let hash = crate::backend::sticker_store::content_hash(&duck);
+        let cache = worker.dirs.sticker_cache_dir();
+        std::fs::create_dir_all(&cache).expect("cache");
+        let recent = cache.join("recent-duck.webp");
+        std::fs::write(&recent, &duck).expect("writes");
+        worker
+            .archive
+            .upsert_phone_sticker(&hash, b"meta", 100, 1.0)
+            .expect("stores");
+        worker
+            .archive
+            .set_sticker_path(&hash, &recent)
+            .expect("stores");
+
+        worker.emit_stickers();
+
+        let listed = received_listed(&events).expect("listed");
+        assert!(!listed.contains(&received), "{listed:?}");
     }
 
     fn received_listed(events: &std::sync::mpsc::Receiver<Event>) -> Option<Vec<PathBuf>> {

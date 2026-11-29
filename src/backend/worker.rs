@@ -781,7 +781,14 @@ async fn played_receipt_allowed(
 }
 
 /// A sticker file's size and modification time, with the emojis read from it.
-type EmojiStamp = ((u64, Option<std::time::SystemTime>), Vec<String>);
+/// What one read of a sticker file found: its emoji tags and its content
+/// hash (`sticker_store::content_hash`, which `sticker_hash` spells the same
+/// way), with the size and time it was read at.
+struct StickerRead {
+    stamp: (u64, Option<std::time::SystemTime>),
+    emojis: Vec<String>,
+    hash: Option<String>,
+}
 
 /// Downloadable recent sticker from the phone.
 struct PhoneSticker(wa::StickerMetadata);
@@ -1101,6 +1108,8 @@ pub async fn run(
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
+        sticker_sounds: HashMap::new(),
+        sound_report: (0, 0, 0),
         favorite_fetches: HashSet::new(),
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
@@ -1709,8 +1718,14 @@ struct Worker {
     /// Cancel flags of the files being sent.
     /// Content hashes of the stickers last listed in Recent, by file.
     recent_hashes: HashMap<PathBuf, String>,
-    /// Sticker emojis by file, with the size and time they were read at.
-    emoji_cache: HashMap<PathBuf, EmojiStamp>,
+    /// Sticker emojis and content hashes by file.
+    emoji_cache: HashMap<PathBuf, StickerRead>,
+    /// The audio sticker each picker sticker with a sound was received in,
+    /// by file: the message whose sound goes with it when it is sent.
+    sticker_sounds: HashMap<PathBuf, (ChatId, String)>,
+    /// The counts last logged about sticker sounds, so they are logged once
+    /// per change.
+    sound_report: (usize, usize, usize),
     /// Favorite stickers being fetched from the phone's list, by hash.
     favorite_fetches: HashSet<String>,
     /// Favorites waiting for their turn, and the pause the server asked for.
@@ -20550,6 +20565,8 @@ mod receipt_tests {
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
+            sticker_sounds: HashMap::new(),
+            sound_report: (0, 0, 0),
             favorite_fetches: HashSet::new(),
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
