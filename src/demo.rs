@@ -2035,6 +2035,56 @@ fn starred_sample(app: &mut App, menu: Option<&str>) {
 
 /// Configures synthetic offline demo states and appearance for tests and screenshots.
 /// Audio fixtures vary voice-note and forwarding metadata independently without playback.
+/// Names for the synthetic members [`crowd`] adds to a group.
+const CROWD: &[&str] = &[
+    "Ana Ribeiro",
+    "Bao Nguyen",
+    "Carlos Mendes",
+    "Chiara Rossi",
+    "Dmitri Volkov",
+    "Elif Kaya",
+    "Fatima Zahra",
+    "Hana Sato",
+    "Ingrid Larsen",
+    "José Álvarez",
+    "Kwame Mensah",
+    "Lena Fischer",
+    "Marta Nowak",
+    "Mariana Costa",
+    "Omar Haddad",
+    "Priya Raman",
+    "Sven Berg",
+    "Tomás Ortega",
+    "Yuki Tanaka",
+    "Zelda Marlowe",
+];
+
+/// Fills `group` with [`CROWD`], numbered contacts, so its member list is
+/// longer than the info panel shows.
+fn crowd(app: &mut App, group: &str) {
+    let ids: Vec<String> = CROWD
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let id = format!("155501000{index:02}@s.whatsapp.net");
+            app.contacts.insert(
+                id.clone(),
+                Contact {
+                    id: id.clone(),
+                    full_name: Some((*name).to_owned()),
+                    first_name: None,
+                    push_name: None,
+                },
+            );
+            id
+        })
+        .collect();
+    if let Some(chat) = app.chats.iter_mut().find(|chat| chat.id == group) {
+        chat.participants.extend(ids);
+    }
+    app.info_members = None;
+}
+
 pub fn apply_flags(app: &mut App, page: Option<&str>) {
     let Some(page) = page else {
         return;
@@ -2995,7 +3045,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             | "group-permissions"
             | "group-add-members"
             | "group-reset-link"
-            | "group-remove-member" => {
+            | "group-remove-member"
+            | "group-members-crowd"
+            | "group-members"
+            | "group-members-search" => {
                 // Family, which we run: its invite link, its permissions, a
                 // member's menu, and the dialogs its actions open.
                 let group = FAMILY;
@@ -3033,6 +3086,14 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                             chat: group.to_owned(),
                             member: JONAS.to_owned(),
                         })
+                    }
+                    "group-members-crowd" => crowd(app, group),
+                    "group-members" | "group-members-search" => {
+                        crowd(app, group);
+                        app.dialog = Some(Dialog::GroupMembers(group.to_owned()));
+                        if part == "group-members-search" {
+                            app.new_chat_search = "mar".to_owned();
+                        }
                     }
                     _ => {}
                 }
@@ -9792,6 +9853,9 @@ mod tests {
             "group-add-members",
             "group-reset-link",
             "group-remove-member",
+            "group-members-crowd",
+            "group-members",
+            "group-members-search",
             "forward",
             "forward-selected",
             "forward-review",
@@ -11501,6 +11565,46 @@ mod tests {
             Command::AddGroupMembers { chat, members } if chat == FAMILY && members == &[DOROTHY.to_owned()]
         )));
         assert!(app.new_group.as_ref().is_some_and(|draft| draft.creating));
+    }
+
+    /// Clicking the members' heading opens them all in their dialog, for a
+    /// group of a few members too: the panel may leave its list room for
+    /// only two rows, so the heading is the way in whatever the count.
+    #[test]
+    fn the_members_heading_opens_the_members_dialog() {
+        use crate::ui::info::view_members_row_id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("group-admin"));
+        render(&mut app, &ctx);
+        let heading = ctx
+            .data(|data| data.get_temp::<egui::Rect>(view_members_row_id()))
+            .expect("the heading is drawn");
+        press_at(&mut app, &ctx, heading.center());
+        assert_eq!(app.dialog, Some(Dialog::GroupMembers(FAMILY.to_owned())));
+    }
+
+    /// The members dialog lists the whole group and narrows it to the
+    /// search: Zelda, last in the list, is drawn when she matches, and Yuki,
+    /// who does not, is not. Her row keeps the admin's menu.
+    #[test]
+    fn the_members_dialog_lists_and_searches_the_whole_group() {
+        use crate::ui::info::member_menu_id;
+        let zelda = "15550100019@s.whatsapp.net";
+        let yuki = "15550100018@s.whatsapp.net";
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("group-members-search"));
+        render(&mut app, &ctx);
+        assert_eq!(app.dialog, Some(Dialog::GroupMembers(FAMILY.to_owned())));
+        let drawn = |id: &str| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(member_menu_id(id)))
+                .is_some()
+        };
+        assert!(drawn(zelda), "a match at the end of the list");
+        assert!(!drawn(yuki), "someone the search leaves out");
     }
 
     /// The member menu offers what the member may be made: Mira is an admin,

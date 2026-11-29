@@ -851,6 +851,12 @@ pencil beside its name and click its photo to change it. Clicking a
 `chat.whatsapp.com` invite link shows the group and joins it without leaving
 ZapFast.
 
+A group's members are listed under its details, as many as fit. Click the
+**Members** heading (or **View all** at its end) to see all of them in a
+window of their own. Search it by name, or by phone number when you type only
+digits; click someone to open their details, and press Escape or the close
+button to go back.
+
 The details of a group you run (as one of its admins) also let you manage it,
 as WhatsApp's own apps do:
 

@@ -73,6 +73,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 }
                 Dialog::Labels => 460.0,
                 Dialog::AddGroupMembers(_) => 420.0,
+                Dialog::GroupMembers(_) => {
+                    420.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
+                }
                 Dialog::ConfirmResetInviteLink(_)
                 | Dialog::ConfirmRemoveMember { .. }
                 | Dialog::ConfirmJoinCallLink { .. } => 380.0,
@@ -141,6 +144,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         app.actions.push(Action::CloseDialog);
                     }
                 }
+                Dialog::GroupMembers(chat) => super::group_members::show(app, ui, &chat),
                 Dialog::ConfirmResetInviteLink(chat) => confirm_reset_invite_link(app, ui, &chat),
                 Dialog::ConfirmRemoveMember { chat, member } => {
                     confirm_remove_member(app, ui, &chat, &member)
@@ -926,7 +930,7 @@ pub(crate) fn forwardable(chat: &crate::model::Chat) -> bool {
     chat.can_send() && !chat.locked
 }
 
-fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
+pub(super) fn title(ui: &mut egui::Ui, app: &mut App, label: &str) {
     let palette = app.palette;
     ui.horizontal(|ui| {
         theme::text(ui, label, theme::bold(18.0), palette.text);

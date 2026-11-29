@@ -2593,6 +2593,8 @@ pub enum Dialog {
     },
     /// Picks people to add to a group, with New group's check boxes.
     AddGroupMembers(ChatId),
+    /// All of a group's members, with a search by name or number.
+    GroupMembers(ChatId),
     /// Confirms revoking a group's invite link for a new one.
     ConfirmResetInviteLink(ChatId),
     /// Confirms removing someone from a group.

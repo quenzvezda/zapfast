@@ -24,10 +24,10 @@ const GAP: f32 = 4.0;
 const ROW_HEIGHT: f32 = 60.0;
 /// The panel's Tab stops after its close button, in reading order: the
 /// group photo, the rename pencil, the name editor's check, the action
-/// buttons, the media row, the group's permissions row, Add members, the
-/// invite link's buttons, the media view's tabs (or the permission
-/// switches), Leave, and Try again; a person's groups in common come last, one
-/// stop per row.
+/// buttons, the media row, the group's permissions row, the members'
+/// heading (View all), Add members, the invite link's buttons, the media
+/// view's tabs (or the permission switches), Leave, and Try again; a person's
+/// groups in common come last, one stop per row.
 const PHOTO_STOP: u8 = 0;
 const PENCIL_STOP: u8 = 1;
 const NAME_CHECK_STOP: u8 = 2;
@@ -35,9 +35,10 @@ const ACTION_STOP: u8 = 3;
 const BLOCK_STOP: u8 = 9;
 pub const MEDIA_ROW_STOP: u8 = 10;
 const PERMISSIONS_STOP: u8 = 11;
-const ADD_MEMBERS_STOP: u8 = 12;
-const COPY_LINK_STOP: u8 = 13;
-const RESET_LINK_STOP: u8 = 14;
+const VIEW_MEMBERS_STOP: u8 = 12;
+const ADD_MEMBERS_STOP: u8 = 13;
+const COPY_LINK_STOP: u8 = 14;
+const RESET_LINK_STOP: u8 = 15;
 const TAB_STOP: u8 = 20;
 const LEAVE_STOP: u8 = 30;
 const RETRY_STOP: u8 = 31;
@@ -921,25 +922,16 @@ fn actions(app: &mut App, ui: &mut egui::Ui, shown: &Shown, mine: bool, editable
 /// The group's members, each opening their own panel. They are sorted once
 /// per change of the chat list or the contacts, not every frame.
 fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: f32) {
-    let palette = app.palette;
     let id = shown.id.as_str();
-    if app.info_members.as_ref().is_none_or(|(chat, _)| chat != id) {
-        let list = app
-            .chat(id)
-            .map(|chat| app.participant_list(chat))
-            .unwrap_or_default();
-        app.info_members = Some((id.to_owned(), list));
-    }
     // Taken for the frame rather than cloned: the rows only push actions.
-    let Some((_, members)) = app.info_members.take() else {
-        return;
-    };
-    theme::text(
-        ui,
-        format!("Members ({})", members.len()),
-        theme::medium(12.5),
-        palette.secondary,
-    );
+    let members = take_members(app, id);
+    let heading = members_heading(app, ui, members.len());
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(view_members_row_id(), heading.rect));
+    if heading.clicked() {
+        app.actions
+            .push(Action::ShowDialog(Dialog::GroupMembers(id.to_owned())));
+    }
     ui.add_space(4.0);
     if shown.can_add {
         let label = crate::i18n::gettext(app.locale, "Add members");
@@ -955,6 +947,139 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
         invite_link(app, ui, id, shown.can_manage);
         ui.add_space(4.0);
     }
+    // Limit the visible rows because groups can have thousands of members.
+    let rows = ((window - photo - 300.0) / MEMBER_ROW_HEIGHT)
+        .floor()
+        .clamp(2.0, 8.0);
+    let picked = member_rows(app, ui, id, &members, MEMBER_ROW_HEIGHT * rows);
+    app.info_members = Some((id.to_owned(), members));
+    app.actions.extend(picked.actions(id, app.me.as_deref()));
+}
+
+/// The members' heading, "Members (N)", with "View all" at its end. The
+/// whole line opens every member in a dialog of their own, with a search:
+/// the panel's list gets only the room the rest of the panel leaves it,
+/// which can be two rows, so the way to the dialog is always there.
+fn members_heading(app: &App, ui: &mut egui::Ui, count: usize) -> egui::Response {
+    let palette = app.palette;
+    let heading = format!("Members ({count})");
+    let view_all = crate::i18n::gettext(app.locale, "View all");
+    // As tall as the plain heading it replaced, so the rows under it keep
+    // their place; the highlight reaches a little past it instead.
+    let height = ui.fonts_mut(|fonts| fonts.row_height(&theme::medium(12.5)));
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let response = response.tab_stop(Stop::InfoControl(VIEW_MEMBERS_STOP));
+    theme::reveal_focus(&response);
+    theme::focus_outline(ui, response.id, rect, 6.0);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            format!("{heading}, {view_all}"),
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(rect.expand2(vec2(6.0, 3.0)), 6.0, palette.surface_hover);
+        }
+        let chevron =
+            Rect::from_center_size(pos2(rect.right() - 8.0, rect.center().y), Vec2::splat(14.0));
+        theme::paint_icon(ui, Icon::ChevronRight, chevron, 14.0, palette.accent);
+        let link = widgets::line(ui, &view_all, theme::medium(12.5), palette.accent, 120.0, 1);
+        let link_left = chevron.left() - 2.0 - link.size().x;
+        link.paint(
+            ui,
+            pos2(link_left, rect.center().y - link.size().y / 2.0),
+            palette.accent,
+        );
+        let title = widgets::line(
+            ui,
+            &heading,
+            theme::medium(12.5),
+            palette.secondary,
+            (link_left - rect.left() - 8.0).max(20.0),
+            1,
+        );
+        title.paint(
+            ui,
+            pos2(rect.left(), rect.center().y - title.size().y / 2.0),
+            palette.secondary,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A member row's height, in the panel and in the members dialog.
+pub(super) const MEMBER_ROW_HEIGHT: f32 = 30.0;
+
+/// The members of the group `id` in display order, taken out of the cache
+/// the panel and the members dialog share, and sorted first if the cache
+/// holds another chat's or none. Put them back in `App::info_members`.
+pub(super) fn take_members(app: &mut App, id: &str) -> Vec<(String, String)> {
+    if app.info_members.as_ref().is_none_or(|(chat, _)| chat != id) {
+        let list = app
+            .chat(id)
+            .map(|chat| app.participant_list(chat))
+            .unwrap_or_default();
+        app.info_members = Some((id.to_owned(), list));
+    }
+    app.info_members
+        .take()
+        .map(|(_, members)| members)
+        .unwrap_or_default()
+}
+
+/// What a click in the member rows asked for.
+#[derive(Default)]
+pub(super) struct MemberPick {
+    /// The member whose own panel opens.
+    pub open: Option<String>,
+    /// A change an admin picked in a member's menu.
+    pub change: Option<(String, crate::group_admin::MemberChange)>,
+}
+
+impl MemberPick {
+    /// The actions the pick in the group `chat` makes: a change (Remove asks
+    /// first), and the member's panel, unless the member is `me`.
+    pub fn actions(self, chat: &str, me: Option<&str>) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if let Some((member, change)) = self.change {
+            actions.push(match change {
+                crate::group_admin::MemberChange::Remove => {
+                    Action::ShowDialog(Dialog::ConfirmRemoveMember {
+                        chat: chat.to_owned(),
+                        member,
+                    })
+                }
+                change => Action::ChangeGroupMember {
+                    chat: chat.to_owned(),
+                    member,
+                    change,
+                },
+            });
+        }
+        if let Some(member) = self.open
+            && Some(member.as_str()) != me
+        {
+            actions.push(Action::OpenInfo(member));
+        }
+        actions
+    }
+}
+
+/// `members` of the group `id`, one row each with the picture, the name,
+/// the admin tag, and for admins the menu of changes, in a list at most
+/// `max_height` tall that lays out only the rows in view.
+pub(super) fn member_rows(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    id: &str,
+    members: &[(String, String)],
+    max_height: f32,
+) -> MemberPick {
+    let palette = app.palette;
     let roles = app
         .chat(id)
         .map(crate::group_admin::Roles::of)
@@ -962,18 +1087,13 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
     let ours: Vec<String> = app.our_ids().into_iter().map(str::to_owned).collect();
     let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
     let locale = app.locale;
-    let mut chosen: Option<(String, crate::group_admin::MemberChange)> = None;
-    // Limit the visible rows because groups can have thousands of members.
-    let row_height = 30.0;
-    let rows = ((window - photo - 300.0) / row_height)
-        .floor()
-        .clamp(2.0, 8.0);
-    let mut open = None;
+    let row_height = MEMBER_ROW_HEIGHT;
+    let mut picked = MemberPick::default();
     // `show_rows` reads the spacing from outside its closure.
     ui.spacing_mut().item_spacing.y = 0.0;
     egui::ScrollArea::vertical()
         .id_salt(("members", id))
-        .max_height(row_height * rows)
+        .max_height(max_height)
         .auto_shrink([false, true])
         .show_rows(ui, row_height, members.len(), |ui, range| {
             for (member, name) in &members[range] {
@@ -1092,7 +1212,7 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                             .frame(widgets::menu_frame(&palette))
                             .show(|ui| {
                                 if let Some(change) = member_menu(ui, &palette, locale, &changes) {
-                                    chosen = Some((member.clone(), change));
+                                    picked.change = Some((member.clone(), change));
                                     ui.close();
                                 }
                             });
@@ -1102,31 +1222,11 @@ fn members(app: &mut App, ui: &mut egui::Ui, shown: &Shown, window: f32, photo: 
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
-                    open = Some(member.clone());
+                    picked.open = Some(member.clone());
                 }
             }
         });
-    app.info_members = Some((id.to_owned(), members));
-    if let Some((member, change)) = chosen {
-        app.actions.push(match change {
-            crate::group_admin::MemberChange::Remove => {
-                Action::ShowDialog(Dialog::ConfirmRemoveMember {
-                    chat: id.to_owned(),
-                    member,
-                })
-            }
-            change => Action::ChangeGroupMember {
-                chat: id.to_owned(),
-                member,
-                change,
-            },
-        });
-    }
-    if let Some(member) = open
-        && Some(member.as_str()) != app.me.as_deref()
-    {
-        app.actions.push(Action::OpenInfo(member));
-    }
+    picked
 }
 
 /// The groups `person` shares with us, by name, as `(id, name)`: those whose
@@ -2141,6 +2241,12 @@ pub fn permissions_row_id() -> egui::Id {
     egui::Id::new("group-permissions-row")
 }
 
+/// Where the members' heading, which opens them all, was drawn, for
+/// interaction tests.
+pub fn view_members_row_id() -> egui::Id {
+    egui::Id::new("group-view-members-row")
+}
+
 /// Where the "Add members" row was drawn, for interaction tests.
 pub fn add_members_row_id() -> egui::Id {
     egui::Id::new("group-add-members-row")
@@ -2379,6 +2485,41 @@ pub fn group_name_field_id() -> egui::Id {
 
 #[cfg(test)]
 mod tests {
+    /// A picked member opens their own panel, unless the member is us, and
+    /// Remove asks first while the other changes go straight out.
+    #[test]
+    fn a_member_pick_opens_their_panel_and_remove_asks_first() {
+        use super::MemberPick;
+        use crate::group_admin::MemberChange;
+        use crate::model::{Action, Dialog};
+        let group = "1@g.us";
+        let ada = "491700000001@s.whatsapp.net";
+        let pick = |open: Option<&str>, change: Option<MemberChange>| MemberPick {
+            open: open.map(str::to_owned),
+            change: change.map(|change| (ada.to_owned(), change)),
+        };
+        assert_eq!(
+            pick(Some(ada), None).actions(group, Some("me@s.whatsapp.net")),
+            vec![Action::OpenInfo(ada.to_owned())]
+        );
+        assert!(pick(Some(ada), None).actions(group, Some(ada)).is_empty());
+        assert_eq!(
+            pick(None, Some(MemberChange::Remove)).actions(group, None),
+            vec![Action::ShowDialog(Dialog::ConfirmRemoveMember {
+                chat: group.to_owned(),
+                member: ada.to_owned(),
+            })]
+        );
+        assert_eq!(
+            pick(None, Some(MemberChange::Promote)).actions(group, None),
+            vec![Action::ChangeGroupMember {
+                chat: group.to_owned(),
+                member: ada.to_owned(),
+                change: MemberChange::Promote,
+            }]
+        );
+    }
+
     /// The picture opens the viewer on its own, not a chat's album (#640).
     #[test]
     fn a_profile_picture_opens_alone_in_the_viewer() {

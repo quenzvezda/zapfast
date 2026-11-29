@@ -572,6 +572,7 @@ pub struct App {
     pub chat_lock_entry: String,
     pub chat_lock_confirm: String,
     pub chat_lock_error: bool,
+    /// The search in New chat, Add members, and a group's members dialog.
     pub new_chat_search: String,
     /// Last answer from the slow code verifier, keyed by what was checked.
     chat_lock_check: std::cell::RefCell<Option<(String, Option<String>, bool)>>,
@@ -9174,6 +9175,9 @@ impl App {
                 if dialog == Dialog::NewChat {
                     self.new_chat_search.clear();
                     self.new_group = None;
+                }
+                if matches!(dialog, Dialog::GroupMembers(_)) {
+                    self.new_chat_search.clear();
                 }
                 if let Dialog::AddGroupMembers(chat) = &dialog {
                     let Some(existing) = self
